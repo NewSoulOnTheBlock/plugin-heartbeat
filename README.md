@@ -1,129 +1,159 @@
 # @elizaos/plugin-heartbeat
 
-Give your ElizaOS agent a heartbeat — scheduled, recurring tasks that keep it proactive instead of purely reactive.
+Give your ElizaOS agent a heartbeat — scheduled, recurring tasks that keep it proactive. **Fully integrated with `@elizaos/plugin-bootstrap`.**
 
-## What It Does
+## Bootstrap Integration
 
-| Action | Description |
-|--------|-------------|
-| `ADD_HEARTBEAT_TASK` | Schedule a recurring task via natural language ("check disputes every 6 hours") |
-| `MANAGE_HEARTBEAT` | List, pause, resume, or remove scheduled tasks |
+This plugin doesn't reinvent the wheel. It plugs directly into bootstrap's architecture:
+
+| Bootstrap Component | How Heartbeat Uses It |
+|--------------------|-----------------------|
+| **MESSAGE_RECEIVED event** | Prompt tasks emit this event → bootstrap's messageReceivedHandler processes it → agent "talks to itself" |
+| **Action handlers** | Action tasks call `action.handler(runtime, message, state, {}, callback)` with proper callback |
+| **TaskService** | 'task' type tasks register via `runtime.registerTaskWorker()` + `runtime.createTask({ tags: ['queue', 'repeat'] })` |
+| **Providers** | HEARTBEAT_STATUS provider injects into `composeState()` during response generation |
+| **Memory** | All interactions stored via `runtime.createMemory(memory, 'messages')` |
+| **Callback** | All actions use `callback({ text, actions, thought })` pattern |
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────┐
-│          HeartbeatService           │
-│                                     │
-│  setInterval(tick, 30s)             │
-│    ├── Check quiet hours            │
-│    ├── For each task:               │
-│    │   ├── Check enabled            │
-│    │   ├── Check active hours/days  │
-│    │   ├── Check interval elapsed   │
-│    │   └── Execute (prompt/action/  │
-│    │       callback)                │
-│    └── Track state per task         │
-│                                     │
-│  State: lastRun, errors, runCount   │
-│  Auto-disable after N errors        │
-└─────────────────────────────────────┘
+                    ┌─────────────────────────────────────┐
+                    │         HeartbeatService             │
+                    │                                     │
+                    │  setInterval(tick, 30s)              │
+                    │    ├── For each due task:            │
+                    │    │                                 │
+  ┌─────────────────┤    ├── type='prompt'                │
+  │                 │    │   └→ emitEvent(MESSAGE_RECEIVED)│
+  │                 │    │      └→ bootstrap handler       │
+  │                 │    │         └→ composeState()       │
+  │                 │    │            └→ LLM response      │
+  │                 │    │               └→ callback()     │
+  │                 │    │                                 │
+  │                 │    ├── type='action'                 │
+  │                 │    │   └→ action.validate()          │
+  │                 │    │      └→ action.handler()        │
+  │                 │    │         └→ callback()           │
+  │                 │    │                                 │
+  │                 │    ├── type='callback'               │
+  │                 │    │   └→ registered function        │
+  │                 │    │                                 │
+  │                 │    └── type='task'                   │
+  │                 │        └→ TaskService worker         │
+  │                 │           (managed by bootstrap)     │
+  │                 └─────────────────────────────────────┘
+  │
+  │  ┌─── Provider: HEARTBEAT_STATUS ───┐
+  │  │ Injected into composeState()     │
+  │  │ Agent sees task status in prompt │
+  └──┴──────────────────────────────────┘
 ```
+
+## Task Types
+
+| Type | Mechanism | Best For |
+|------|-----------|----------|
+| `prompt` | Emits MESSAGE_RECEIVED → bootstrap processes like a real message | Agent should *think* about something (briefings, reviews, analysis) |
+| `action` | Calls action.handler() directly with callback | Trigger a specific capability (CHECK_DISPUTES, ANALYZE_CREDIT) |
+| `callback` | Executes registered function | Custom logic (API polling, data sync, external webhooks) |
+| `task` | Registers with bootstrap's TaskService | When you want bootstrap to manage the scheduling lifecycle |
 
 ## Install
-
-```bash
-# Clone into your ElizaOS project
-git clone https://github.com/NewSoulOnTheBlock/plugin-heartbeat
-
-# Or copy the src/ directory into your plugin folder
-```
-
-## Usage
-
-### Add to your agent
 
 ```ts
 import heartbeatPlugin from './plugin-heartbeat/src/index.ts';
 
 export const projectAgent: ProjectAgent = {
-  character,
+  character: {
+    ...character,
+    plugins: ['@elizaos/plugin-bootstrap'], // Required
+    settings: {
+      heartbeat: {
+        enabled: true,
+        tickIntervalMs: 30000,
+        maxConsecutiveErrors: 5,
+        quietHours: { start: 23, end: 7 },
+        tasks: [
+          {
+            id: 'check-disputes',
+            name: 'Check dispute deadlines',
+            description: 'Review pending credit disputes',
+            intervalMs: 21600000,   // 6 hours
+            enabled: true,
+            type: 'action',
+            actionName: 'CHECK_DISPUTES',
+          },
+          {
+            id: 'morning-briefing',
+            name: 'Morning briefing',
+            description: 'Daily status summary',
+            intervalMs: 86400000,   // 24 hours
+            enabled: true,
+            type: 'prompt',
+            prompt: 'Review status and upcoming deadlines for today.',
+            activeHours: { start: 8, end: 10 },
+          },
+          {
+            id: 'data-sync',
+            name: 'Sync external data',
+            description: 'Pull latest data from API',
+            intervalMs: 1800000,    // 30 minutes
+            enabled: true,
+            type: 'callback',
+            callbackKey: 'sync-data',
+          },
+        ],
+      },
+    },
+  },
   plugins: [heartbeatPlugin],
 };
 ```
 
-### Configure via character settings
+## Dynamic Task Management
 
-```ts
-export const character: Character = {
-  name: 'MyAgent',
-  settings: {
-    heartbeat: {
-      enabled: true,
-      tickIntervalMs: 30000,        // Check every 30s
-      maxConsecutiveErrors: 5,       // Auto-disable after 5 failures
-      quietHours: { start: 23, end: 7 }, // Sleep 11PM-7AM
-      tasks: [
-        {
-          id: 'check-disputes',
-          name: 'Check dispute deadlines',
-          description: 'Review pending credit disputes',
-          intervalMs: 21600000,      // 6 hours
-          enabled: true,
-          type: 'action',
-          actionName: 'CHECK_DISPUTES',
-        },
-        {
-          id: 'morning-briefing',
-          name: 'Morning briefing',
-          description: 'Daily status summary',
-          intervalMs: 86400000,      // 24 hours
-          enabled: true,
-          type: 'prompt',
-          prompt: 'Summarize status and upcoming deadlines.',
-          activeHours: { start: 8, end: 10 },
-        },
-      ],
-    },
-  },
-};
-```
-
-### Dynamic task management (conversation)
+Via conversation (bootstrap processes these like any message):
 
 ```
-User: "Schedule a task to check my disputes every 6 hours"
-Agent: → ADD_HEARTBEAT_TASK → task created
+User: "Schedule a task to check disputes every 6 hours"
+Agent: → ADD_HEARTBEAT_TASK
+       → callback({ text: "Heartbeat task added: hb-xxx | Every 6h | action → CHECK_DISPUTES" })
 
-User: "Show heartbeat tasks"  
-Agent: → MANAGE_HEARTBEAT → lists all tasks with status
+User: "Show heartbeat tasks"
+Agent: → MANAGE_HEARTBEAT
+       → callback({ text: "1. ✅ check-disputes — Every 6h — Last: 2h ago — Runs: 4" })
 
 User: "Pause task check-disputes"
-Agent: → MANAGE_HEARTBEAT → task paused
+Agent: → MANAGE_HEARTBEAT
+       → callback({ text: "Task check-disputes paused." })
 
 User: "Remove task check-disputes"
-Agent: → MANAGE_HEARTBEAT → task removed
+Agent: → MANAGE_HEARTBEAT
+       → callback({ text: "Task check-disputes removed." })
 ```
 
-### Programmatic access
+## Programmatic Access
 
 ```ts
 const heartbeat = runtime.getService('heartbeat') as HeartbeatService;
 
 // Add task
 heartbeat.addTask({
-  id: 'my-task',
-  name: 'Custom check',
-  description: 'Do something every hour',
-  intervalMs: 3_600_000,
+  id: 'api-poll',
+  name: 'Poll price API',
+  description: 'Check token prices',
+  intervalMs: 300_000,
   enabled: true,
   type: 'callback',
-  callbackKey: 'my-function',
+  callbackKey: 'poll-prices',
 });
 
 // Register callback
-heartbeat.registerCallback('my-function', async (runtime, task) => {
-  console.log('Running custom task!');
+heartbeat.registerCallback('poll-prices', async (runtime, task) => {
+  const res = await fetch('https://api.example.com/prices');
+  const data = await res.json();
+  // Process...
 });
 
 // Query state
@@ -131,46 +161,66 @@ const states = heartbeat.getTaskStates();
 console.log(states);
 
 // Control
-heartbeat.setTaskEnabled('my-task', false);
-heartbeat.removeTask('my-task');
-heartbeat.stop();
+heartbeat.setTaskEnabled('api-poll', false);  // Pause
+heartbeat.setTaskEnabled('api-poll', true);   // Resume
+heartbeat.removeTask('api-poll');              // Delete
+heartbeat.stop();                             // Stop tick loop
+heartbeat.start();                            // Restart tick loop
 ```
 
-## Task Types
+## How Prompt Tasks Work (Bootstrap Flow)
 
-| Type | Description | Required Field |
-|------|-------------|----------------|
-| `prompt` | Send text to the agent's own runtime for self-processing | `prompt` |
-| `action` | Trigger a named ElizaOS action | `actionName` |
-| `callback` | Execute a registered function | `callbackKey` |
+When a prompt task fires, it follows the exact same path as a real message:
+
+```
+1. HeartbeatService creates a Memory object:
+   { entityId: agentId, content: { text: prompt, source: 'heartbeat' } }
+
+2. Emits: runtime.emitEvent(EventType.MESSAGE_RECEIVED, { runtime, message, callback })
+
+3. Bootstrap's messageReceivedHandler picks it up:
+   - Saves to memory (addEmbeddingToMemory + createMemory)
+   - Skips shouldRespond (source='heartbeat' can bypass)
+   - Composes state with all providers (including HEARTBEAT_STATUS)
+   - Generates LLM response
+   - Processes actions
+   - Runs evaluators (reflection)
+
+4. callback() receives the response → stored in memory
+
+Result: The agent genuinely thinks about the prompt, just like
+a real conversation. But it's self-initiated on schedule.
+```
 
 ## Scheduling Options
 
 | Option | Description | Example |
 |--------|-------------|---------|
-| `intervalMs` | How often to run (milliseconds) | `3600000` (1h) |
-| `activeHours` | Only run during these hours (0-23) | `{ start: 9, end: 17 }` |
-| `activeDays` | Only run on these days (0=Sun) | `[1,2,3,4,5]` (weekdays) |
-| `quietHours` | Global — skip ALL tasks during window | `{ start: 23, end: 7 }` |
+| `intervalMs` | How often to run (ms) | `3600000` (1h) |
+| `activeHours` | Only run during hours (0-23) | `{ start: 9, end: 17 }` |
+| `activeDays` | Only run on days (0=Sun) | `[1,2,3,4,5]` (weekdays) |
+| `quietHours` | Global skip window | `{ start: 23, end: 7 }` |
 
 ## Error Handling
 
-- Each task tracks consecutive errors
+- Each task tracks `consecutiveErrors`
 - After `maxConsecutiveErrors` (default 5), task auto-disables
-- Re-enabling a task resets the error counter
-- Errors are logged with task ID and message
+- Re-enabling resets error counter
+- Errors logged with task ID and message
+- HEARTBEAT_STATUS provider shows error state to agent
 
-## Context Provider
+## Provider Context
 
-The `heartbeat-context` provider injects task status into the agent's awareness:
+The HEARTBEAT_STATUS provider injects into every `composeState()` call:
 
 ```
-[HEARTBEAT STATUS]
-- check-disputes: Check dispute deadlines | every 6h | status: active | next: 2h | runs: 4
-- morning-briefing: Morning briefing | every 24h | status: active | next: 14h | runs: 1
+[HEARTBEAT STATUS: 3 tasks, 1 overdue]
+- check-disputes: Check dispute deadlines | every 6h | active | next: 2h | runs: 4
+- morning-briefing: Morning briefing | every 24h | active | next: 14h | runs: 1
+- data-sync: Sync external data | every 30m | error: timeout | next: overdue | runs: 12
 ```
 
-This lets the agent reason about its own scheduled work.
+This means the agent *knows* about its scheduled work and can reference it in responses.
 
 ## License
 

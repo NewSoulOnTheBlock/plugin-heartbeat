@@ -9,19 +9,24 @@ import {
 import { HeartbeatService } from '../services/heartbeatService.ts';
 import type { HeartbeatTask } from '../types.ts';
 
+/**
+ * ADD_HEARTBEAT_TASK — Schedule a recurring heartbeat task via natural language.
+ *
+ * Integrates with bootstrap's action pattern:
+ * - validate() determines if this action should fire
+ * - handler() processes the request and calls callback() to respond
+ * - Examples follow ElizaOS ActionExample format
+ */
 export const addTaskAction: Action = {
   name: 'ADD_HEARTBEAT_TASK',
-  description: 'Add a new scheduled heartbeat task. The agent can schedule recurring work — prompts to itself, action triggers, or callbacks — at specified intervals.',
   similes: [
-    'schedule a task',
-    'add a recurring job',
-    'set up a heartbeat task',
-    'create a cron job',
-    'schedule recurring work',
-    'add periodic check',
-    'set a timer',
-    'automate a task',
+    'SCHEDULE_TASK',
+    'CREATE_RECURRING',
+    'SET_TIMER',
+    'ADD_CRON',
+    'AUTOMATE_TASK',
   ],
+  description: 'Add a new scheduled heartbeat task. The agent can schedule recurring work — prompts to itself, action triggers, or callbacks — at specified intervals.',
   examples: [
     [
       {
@@ -31,7 +36,7 @@ export const addTaskAction: Action = {
       {
         user: '{{agentName}}',
         content: {
-          text: 'Done. I\'ve added a heartbeat task that runs CHECK_DISPUTES every 6 hours. I\'ll track deadlines and alert you to any overdue responses.',
+          text: 'Done. Heartbeat task created — CHECK_DISPUTES will run every 6 hours. I\'ll track deadlines and alert you to overdue responses.',
           action: 'ADD_HEARTBEAT_TASK',
         },
       },
@@ -39,12 +44,25 @@ export const addTaskAction: Action = {
     [
       {
         user: '{{user1}}',
-        content: { text: 'Remind me every morning at 9 AM to review my credit score' },
+        content: { text: 'Remind me every morning at 9 AM to review my portfolio' },
       },
       {
         user: '{{agentName}}',
         content: {
-          text: 'Scheduled. Every day between 9-10 AM, I\'ll prompt you to review your credit score and flag any changes.',
+          text: 'Scheduled. Every day between 9-10 AM, I\'ll prompt myself to review your portfolio and flag changes.',
+          action: 'ADD_HEARTBEAT_TASK',
+        },
+      },
+    ],
+    [
+      {
+        user: '{{user1}}',
+        content: { text: 'Set up a recurring check every 30 minutes for new signals' },
+      },
+      {
+        user: '{{agentName}}',
+        content: {
+          text: 'Heartbeat task added — scanning for new signals every 30 minutes.',
           action: 'ADD_HEARTBEAT_TASK',
         },
       },
@@ -56,7 +74,7 @@ export const addTaskAction: Action = {
     return (
       text.includes('schedule') ||
       text.includes('recurring') ||
-      text.includes('every') ||
+      (text.includes('every') && (text.includes('hour') || text.includes('minute') || text.includes('day'))) ||
       text.includes('periodic') ||
       text.includes('heartbeat') ||
       text.includes('cron') ||
@@ -68,14 +86,18 @@ export const addTaskAction: Action = {
   handler: async (
     runtime: IAgentRuntime,
     message: Memory,
-    state: State | undefined,
+    _state: State | undefined,
     _options: Record<string, unknown>,
     callback?: HandlerCallback
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const heartbeat = runtime.getService('heartbeat' as any) as HeartbeatService | undefined;
     if (!heartbeat) {
-      callback?.({ text: 'Heartbeat service not available. Plugin may not be initialized.' });
-      return;
+      await callback?.({
+        text: 'Heartbeat service not available. Ensure plugin-heartbeat is loaded.',
+        actions: ['ADD_HEARTBEAT_TASK'],
+        thought: 'HeartbeatService not found in runtime',
+      });
+      return false;
     }
 
     const text = message.content?.text || '';
@@ -85,7 +107,7 @@ export const addTaskAction: Action = {
     const hourMatch = text.match(/every\s+(\d+)\s*h(?:our)?s?/i);
     const minMatch = text.match(/every\s+(\d+)\s*m(?:in(?:ute)?)?s?/i);
     const dayMatch = text.match(/every\s+(\d+)\s*d(?:ay)?s?/i);
-    
+
     if (hourMatch) intervalMs = parseInt(hourMatch[1]) * 3_600_000;
     else if (minMatch) intervalMs = parseInt(minMatch[1]) * 60_000;
     else if (dayMatch) intervalMs = parseInt(dayMatch[1]) * 86_400_000;
@@ -102,7 +124,21 @@ export const addTaskAction: Action = {
       activeHours = { start: hour, end: hour + 1 };
     }
 
-    const taskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    // Detect if this should trigger an existing action
+    let taskType: HeartbeatTask['type'] = 'prompt';
+    let actionName: string | undefined;
+
+    // Check if text references a known action
+    const actions = runtime.actions || [];
+    for (const action of actions) {
+      if (text.toUpperCase().includes(action.name)) {
+        taskType = 'action';
+        actionName = action.name;
+        break;
+      }
+    }
+
+    const taskId = `hb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const intervalLabel = intervalMs >= 86_400_000
       ? `${intervalMs / 86_400_000}d`
       : intervalMs >= 3_600_000
@@ -115,16 +151,27 @@ export const addTaskAction: Action = {
       description: text,
       intervalMs,
       enabled: true,
-      type: 'prompt',
-      prompt: text,
+      type: taskType,
+      prompt: taskType === 'prompt' ? text : undefined,
+      actionName,
       activeHours,
     };
 
     heartbeat.addTask(task);
 
-    const response = `Heartbeat task added:\n- **ID:** ${taskId}\n- **Interval:** Every ${intervalLabel}\n- **Type:** Self-prompt${activeHours ? `\n- **Active:** ${activeHours.start}:00 - ${activeHours.end}:00` : ''}\n\nI'll execute this on schedule. Use MANAGE_HEARTBEAT to view, pause, or remove tasks.`;
+    // Respond using bootstrap callback pattern
+    await callback?.({
+      text: `Heartbeat task added:\n` +
+        `• **ID:** \`${taskId}\`\n` +
+        `• **Interval:** Every ${intervalLabel}\n` +
+        `• **Type:** ${taskType}${actionName ? ` → ${actionName}` : ''}\n` +
+        `${activeHours ? `• **Active:** ${activeHours.start}:00–${activeHours.end}:00\n` : ''}` +
+        `\nUse MANAGE_HEARTBEAT to view, pause, or remove tasks.`,
+      actions: ['ADD_HEARTBEAT_TASK'],
+      thought: `Created heartbeat task ${taskId}: ${taskType} every ${intervalLabel}`,
+    });
 
-    callback?.({ text: response });
-    logger.info(`[heartbeat] Task added via action: ${taskId}`);
+    logger.info(`[heartbeat] Task added via action: ${taskId} (${taskType}, ${intervalLabel})`);
+    return true;
   },
 };

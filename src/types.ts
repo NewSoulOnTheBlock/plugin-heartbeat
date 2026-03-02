@@ -1,7 +1,5 @@
 /**
  * Heartbeat Task Definition
- * 
- * Each task runs on a schedule and executes an action or custom function.
  */
 export interface HeartbeatTask {
   /** Unique task identifier */
@@ -10,28 +8,29 @@ export interface HeartbeatTask {
   name: string;
   /** Task description (used as context for agent reasoning) */
   description: string;
-  /** Cron-like interval in milliseconds */
+  /** Interval in milliseconds */
   intervalMs: number;
   /** Whether the task is currently enabled */
   enabled: boolean;
-  /** Optional: only run between these hours (0-23, agent's local time) */
+  /** Optional: only run between these hours (0-23) */
   activeHours?: { start: number; end: number };
-  /** Optional: days of week to run (0=Sun, 6=Sat). Omit for every day. */
+  /** Optional: days of week to run (0=Sun, 6=Sat) */
   activeDays?: number[];
-  /** 
-   * Action type:
-   * - 'prompt': Send a prompt to the agent's own runtime for processing
+  /**
+   * Task type:
+   * - 'prompt': Agent processes a prompt via MESSAGE_RECEIVED event
+   * - 'action': Trigger a named ElizaOS action directly
    * - 'callback': Execute a registered callback function
-   * - 'action': Trigger a named ElizaOS action
+   * - 'task': Register as ElizaOS TaskService worker (repeating)
    */
-  type: 'prompt' | 'callback' | 'action';
-  /** For type='prompt': the prompt text to send */
+  type: 'prompt' | 'action' | 'callback' | 'task';
+  /** For type='prompt': the prompt text */
   prompt?: string;
-  /** For type='action': the action name to trigger */
+  /** For type='action': the action name */
   actionName?: string;
   /** For type='callback': registered callback key */
   callbackKey?: string;
-  /** Arbitrary metadata attached to the task */
+  /** Arbitrary metadata */
   metadata?: Record<string, unknown>;
 }
 
@@ -47,11 +46,11 @@ export interface HeartbeatTaskState {
 export interface HeartbeatConfig {
   /** Global enable/disable */
   enabled: boolean;
-  /** How often the heartbeat loop ticks (default: 30000ms = 30s) */
+  /** How often the heartbeat loop ticks (default: 30000ms) */
   tickIntervalMs: number;
-  /** Maximum consecutive errors before auto-disabling a task */
+  /** Max consecutive errors before auto-disabling a task */
   maxConsecutiveErrors: number;
-  /** Quiet hours — skip all tasks during this window */
+  /** Quiet hours — skip all tasks */
   quietHours?: { start: number; end: number };
   /** Tasks to run */
   tasks: HeartbeatTask[];
